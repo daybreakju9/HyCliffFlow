@@ -1,0 +1,39 @@
+# Runtime-generated data
+logs/
+data/3d_cache/
+
+# Training outputs and model checkpoints
+result/
+*.pt
+*.pth
+*.ckpt
+
+# Local environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# IDE and editor files
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Operating-system files
+.DS_Store
+Thumbs.db
+Desktop.ini
