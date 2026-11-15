@@ -1,0 +1,20 @@
+family: MPNN
+representation:
+  type: molecular_graph
+  encoder_source: BaseFunctions_NN.MPNEncoder
+  encoder_sharing: shared
+model:
+  dim: 80
+  conv_num: 3
+  agg_depth: 1
+  hidden_dims: [256, 64]
+  dropout: 0.2
+training:
+  epochs: 100
+  batch_size: 128
+  learning_rate: 0.001
+  weight_decay: 0.00001
+  patience: 20
+  step_size: 30
+  gamma: 0.1
+  selection_metric: BA

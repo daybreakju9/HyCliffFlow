@@ -1,0 +1,50 @@
+{
+  "model": {
+    "n_atom_basis": 128,
+    "n_interactions": 3,
+    "n_rbf": 20,
+    "radial_basis": "GaussianRBF",
+    "cutoff": 5.0,
+    "cutoff_function": "CosineCutoff",
+    "shared_interactions": false,
+    "shared_filters": false,
+    "activation": "silu",
+    "pooling": "mean",
+    "pair_fusion": "sum_absdiff_product",
+    "classifier_hidden": [128, 64],
+    "dropout": 0.2,
+    "pretrained": false
+  },
+  "training": {
+    "batch_size": 64,
+    "max_epochs": 1000,
+    "optimizer": "AdamW",
+    "learning_rate": 0.001,
+    "weight_decay": 0.001,
+    "scheduler": "ReduceLROnPlateau",
+    "lr_factor": 0.5,
+    "lr_patience": 8,
+    "min_learning_rate": 0.00001,
+    "early_stopping_patience": 25,
+    "gradient_clip_norm": 5.0,
+    "threshold_objective": "BA",
+    "loss": "class_weighted_bce_with_logits"
+  },
+  "data": {
+    "data_dir": "data",
+    "split_dir": "splits",
+    "conformer_cache_dir": "data/3d_cache/rdkit_etkdg_v1/molecule",
+    "conformer_version": "rdkit_etkdg_v1",
+    "conformer_seed": 20260415,
+    "coordinate_unit": "angstrom",
+    "num_workers": 0
+  },
+  "experiment": {
+    "datasets": ["thrombin", "mu_opioid_receptor", "melanocortin_receptor_4"],
+    "seeds": [42, 0, 2026],
+    "folds": [1, 2, 3, 4, 5]
+  },
+  "output": {
+    "root": "results/PaiNN"
+  }
+}

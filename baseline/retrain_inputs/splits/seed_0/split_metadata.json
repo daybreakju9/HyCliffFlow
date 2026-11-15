@@ -1,0 +1,47 @@
+{
+  "targets": {
+    "thrombin": {
+      "source": "data/thrombin_mmps.csv",
+      "source_sha256": "d805d1a0512a342e2e9094deb08608eba1dc2f7b565af6bebe91e77dee181b6e",
+      "source_rows": 4725,
+      "manifest": "splits/seed_0/thrombin_fivefold_splits.csv",
+      "manifest_rows": 23625
+    },
+    "mu_opioid_receptor": {
+      "source": "data/mu_opioid_receptor_mmps.csv",
+      "source_sha256": "da105c5aab5d5240e2fbb7e1c9f53b1f65475d78cdb448f947ac277ef897542c",
+      "source_rows": 7316,
+      "manifest": "splits/seed_0/mu_opioid_receptor_fivefold_splits.csv",
+      "manifest_rows": 36580
+    },
+    "melanocortin_receptor_4": {
+      "source": "data/melanocortin_receptor_4_mmps.csv",
+      "source_sha256": "a8ca0ca43ad0957dc9bc771d92dbfab5b3189b6f2727264d60e3a731281b7942",
+      "source_rows": 5861,
+      "manifest": "splits/seed_0/melanocortin_receptor_4_fivefold_splits.csv",
+      "manifest_rows": 29305
+    }
+  },
+  "validation_stratified": {
+    "thrombin:fold_1": true,
+    "thrombin:fold_2": true,
+    "thrombin:fold_3": true,
+    "thrombin:fold_4": true,
+    "thrombin:fold_5": true,
+    "mu_opioid_receptor:fold_1": true,
+    "mu_opioid_receptor:fold_2": true,
+    "mu_opioid_receptor:fold_3": true,
+    "mu_opioid_receptor:fold_4": true,
+    "mu_opioid_receptor:fold_5": true,
+    "melanocortin_receptor_4:fold_1": true,
+    "melanocortin_receptor_4:fold_2": true,
+    "melanocortin_receptor_4:fold_3": true,
+    "melanocortin_receptor_4:fold_4": true,
+    "melanocortin_receptor_4:fold_5": true
+  },
+  "random_seed": 0,
+  "n_splits": 5,
+  "shuffle": true,
+  "validation_fraction": 0.2,
+  "split_level": "molecular_pair"
+}

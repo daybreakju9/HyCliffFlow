@@ -1,8 +1,9 @@
-import dgl
 import torch
 import numpy as np
 import pandas as pd
 from sklearn.metrics import confusion_matrix, balanced_accuracy_score, recall_score, f1_score, roc_auc_score
+from utils.optimization import fm_weight_at_epoch, metrics_at_threshold
+from utils.flow_matching import merge_transport_diagnostics, transport_mode_from_args
 from sklearn import metrics
 import matplotlib.pyplot as plt
 
@@ -82,85 +83,281 @@ def print_metrics(y_proba, y_actual, args):
         'AUC': best_auc
     }
 
-def predict(args, model, data_loader, criterion, optimizer, is_train):
+def evaluation_context():
+    """Use inference_mode when available, with PyTorch 1.8 compatibility."""
+    context_factory = getattr(torch, 'inference_mode', torch.no_grad)
+    return context_factory()
+
+
+def _cuda_device_index(device):
+    parsed = torch.device(device)
+    if parsed.type != 'cuda' or not torch.cuda.is_available():
+        return None
+    return parsed.index if parsed.index is not None else torch.cuda.current_device()
+
+
+def cuda_memory_snapshot(device):
+    index = _cuda_device_index(device)
+    if index is None:
+        return None
+    mib = 1024 ** 2
+    try:
+        return {
+            'device': index,
+            'allocated_mib': torch.cuda.memory_allocated(index) / mib,
+            'reserved_mib': torch.cuda.memory_reserved(index) / mib,
+            'max_allocated_mib': torch.cuda.max_memory_allocated(index) / mib,
+            'max_reserved_mib': torch.cuda.max_memory_reserved(index) / mib,
+        }
+    except (RuntimeError, AssertionError) as exc:
+        return {'device': index, 'error': str(exc)}
+
+
+def reset_cuda_peak_memory(device):
+    index = _cuda_device_index(device)
+    if index is None:
+        return False
+    try:
+        # Older PyTorch releases can reject an explicit index before their
+        # allocator context is initialized. Selecting the device first and
+        # using the no-argument form is compatible with those releases.
+        with torch.cuda.device(index):
+            torch.cuda.reset_peak_memory_stats()
+        return True
+    except (RuntimeError, AssertionError):
+        # Memory telemetry must never prevent model construction or training.
+        return False
+
+
+def format_cuda_memory(device):
+    snapshot = cuda_memory_snapshot(device)
+    if snapshot is None:
+        return 'cuda=unavailable'
+    if 'error' in snapshot:
+        return 'CUDA[{}] telemetry_error={}'.format(
+            snapshot['device'], snapshot['error'].replace(' ', '_')
+        )
+    return (
+        'CUDA[{device}] alloc={allocated_mib:.1f}MiB '
+        'reserved={reserved_mib:.1f}MiB peak_alloc={max_allocated_mib:.1f}MiB '
+        'peak_reserved={max_reserved_mib:.1f}MiB'
+    ).format(**snapshot)
+
+
+def _batch_graph_summary(graphs):
+    return ' '.join(
+        'graph{}(none)'.format(index + 1) if graph is None else
+        'graph{}(nodes={},edges={})'.format(index + 1, graph.num_nodes(), graph.num_edges())
+        for index, graph in enumerate(graphs)
+    )
+
+
+def _zero_grad(optimizer):
+    try:
+        optimizer.zero_grad(set_to_none=True)
+    except TypeError:
+        optimizer.zero_grad()
+
+
+def effective_loss_weights(
+    transport_mode,
+    is_train,
+    scheduled_fm_weight,
+    configured_aca_weight,
+    aca_available=False,
+):
+    """Resolve configured loss weights into weights that may affect this pass."""
+    fm_weight = float(scheduled_fm_weight)
+    aca_weight = float(configured_aca_weight)
+    if not 0.0 <= fm_weight <= 1.0:
+        raise ValueError("FM_LAMDA must be between 0 and 1")
+    if aca_weight < 0.0:
+        raise ValueError("ACA_LAMDA must be non-negative")
+    if not is_train:
+        return 0.0, 0.0
+    if transport_mode == 'none':
+        fm_weight = 0.0
+    if not aca_available:
+        aca_weight = 0.0
+    return fm_weight, aca_weight
+
+
+def combine_training_losses(bce_loss, aux_loss, aca_loss, fm_weight, aca_weight):
+    """Mix BCE and transport first, then add the weighted ACA term."""
+    fm_weight = float(fm_weight)
+    aca_weight = float(aca_weight)
+    if not 0.0 <= fm_weight <= 1.0:
+        raise ValueError("FM_LAMDA must be between 0 and 1")
+    if aca_weight < 0.0:
+        raise ValueError("ACA_LAMDA must be non-negative")
+    mixed_bce_transport = (
+        (1.0 - fm_weight) * bce_loss + fm_weight * aux_loss
+    )
+    return mixed_bce_transport + aca_weight * aca_loss
+
+
+def predict(
+    args,
+    model,
+    data_loader,
+    criterion,
+    optimizer,
+    is_train,
+    epoch=0,
+    phase=None,
+    fold=0,
+):
     """
     Predict function for HyCliffFlow models.
     """
     device = args['DEVICE']
 
-    total_loss, total_bce_loss, total_aux_loss, correct = 0, 0, 0, 0
+    total_loss, total_bce_loss, total_aux_loss, total_aca_loss, correct = 0, 0, 0, 0, 0
+    transport_mode = transport_mode_from_args(args)
+    transport_enabled = transport_mode != 'none'
+    scheduled_fm_weight = fm_weight_at_epoch(
+        args.get('FM_LAMDA', 0.0), epoch,
+        args.get('FM_WARMUP_EPOCHS', 0), args.get('FM_RAMP_EPOCHS', 0)
+    ) if is_train else 0.0
+    fm_weight, aca_weight = effective_loss_weights(
+        transport_mode=transport_mode,
+        is_train=is_train,
+        scheduled_fm_weight=scheduled_fm_weight,
+        configured_aca_weight=args.get('ACA_LAMDA', 0.0),
+        aca_available=False,
+    )
     output_total, y_total, y_pred_total = [], [], []
+    transport_diagnostics = []
+    last_emb1_norm = last_emb2_norm = 0.0
+    phase = phase or ('train' if is_train else 'evaluation')
+    if len(data_loader) == 0:
+        raise ValueError(
+            'Empty data loader | target={} fold={} phase={}'.format(
+                args['TARGET_NAME'], fold, phase
+            )
+        )
 
-    for i, X_data, y_data in data_loader:
+    for batch_index, batch in enumerate(data_loader):
+        if is_train:
+            _zero_grad(optimizer)
         if args['MODEL'] == 'mmp':
-            smiles1 = [x[0]['GRAPH_SMILES1'] for x in X_data]
-            smiles2 = [x[0]['GRAPH_SMILES2'] for x in X_data]
-            y_data = torch.from_numpy(np.array(y_data)).float()
-
-            batch_smiles1 = dgl.batch(smiles1)
-            batch_smiles2 = dgl.batch(smiles2)
-
-            if torch.cuda.is_available():
-                batch_smiles1 = batch_smiles1.to(device)
-                batch_smiles2 = batch_smiles2.to(device)
-                y_data = y_data.to(device)
-
-            outputs, emb1, emb2, aux_loss_val = model(batch_smiles1, batch_smiles2)
-
-
+            batch_smiles1, batch_smiles2, y_data = batch
+            batch_graphs = (batch_smiles1, batch_smiles2)
         elif args['MODEL'] == 'sub':
-            core = [x[0]['GRAPH_CORE'] for x in X_data]
-            sub1 = [x[0]['GRAPH_SUB1'] for x in X_data]
-            sub2 = [x[0]['GRAPH_SUB2'] for x in X_data]
-            y_data = torch.from_numpy(np.array(y_data)).float()
+            batch_core, batch_sub1, batch_sub2, y_data = batch
+            batch_graphs = (batch_core, batch_sub1, batch_sub2)
+        else:
+            raise ValueError('Unknown model: {}'.format(args['MODEL']))
 
-            batch_core = dgl.batch(core)
-            batch_sub1 = dgl.batch(sub1)
-            batch_sub2 = dgl.batch(sub2)
+        try:
+            device_graphs = tuple(graph.to(device) if graph is not None else None for graph in batch_graphs)
+            y_data = y_data.to(device)
+            logits, emb1, emb2, aux_loss_val = model(*device_graphs)
+        except Exception:
+            print(
+                '[BATCH-ERROR] target={} fold={} phase={} batch={}/{} '
+                'samples={} {} {}'.format(
+                    args['TARGET_NAME'],
+                    fold,
+                    phase,
+                    batch_index + 1,
+                    len(data_loader),
+                    int(y_data.shape[0]),
+                    _batch_graph_summary(batch_graphs),
+                    format_cuda_memory(device),
+                ),
+                flush=True,
+            )
+            raise
 
-            if torch.cuda.is_available():
-                batch_core = batch_core.to(device)
-                batch_sub1 = batch_sub1.to(device)
-                batch_sub2 = batch_sub2.to(device)
-                y_data = y_data.to(device)
-
-            outputs, emb1, emb2, aux_loss_val = model(batch_core, batch_sub1, batch_sub2)
-
-        bce_loss = criterion(outputs, y_data)
-        loss = bce_loss
+        bce_loss = criterion(logits, y_data)
         if aux_loss_val is None:
-            aux_loss_val = torch.tensor(0.0, device=device)
-        if args.get('USE_FM', False):
-            loss = loss + args['FM_LAMDA'] * aux_loss_val
+            aux_loss_val = bce_loss.new_zeros(())
+        aca_loss_val = bce_loss.new_zeros(())
+        loss = combine_training_losses(
+            bce_loss,
+            aux_loss_val,
+            aca_loss_val,
+            fm_weight=fm_weight,
+            aca_weight=aca_weight,
+        )
+        if is_train and transport_enabled:
+            batch_transport_diag = getattr(model, 'last_transport_diagnostics', {})
+            if batch_transport_diag:
+                transport_diagnostics.append(batch_transport_diag)
 
-        output_total += outputs.tolist()
+        outputs = torch.sigmoid(logits)
+        output_total += outputs.detach().cpu().tolist()
 
         if is_train:
-            optimizer.zero_grad()
             loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), args.get('GRADIENT_CLIP_NORM', 5.0))
             optimizer.step()
 
         total_loss += loss.item()
         total_bce_loss += bce_loss.item()
         total_aux_loss += aux_loss_val.item()
+        total_aca_loss += aca_loss_val.item()
+        last_emb1_norm = float(emb1.detach().norm(dim=1).mean().item())
+        last_emb2_norm = float(emb2.detach().norm(dim=1).mean().item())
         y_pred = (outputs >= 0.5).float()
-        correct += (y_pred == y_data).float().sum()
-        y_total += y_data.tolist()
-        y_pred_total += [int(i) for i in y_pred]
+        correct += (y_pred == y_data).float().sum().item()
+        y_total += y_data.detach().cpu().tolist()
+        y_pred_total += [int(value) for value in y_pred.detach().cpu().tolist()]
+
+        if batch_index == 0 and (epoch == 0 or phase not in ('train', 'validation')):
+            print(
+                '[MEMORY] target={} fold={} phase={} first_batch | samples={} {} {}'.format(
+                    args['TARGET_NAME'],
+                    fold,
+                    phase,
+                    int(y_data.shape[0]),
+                    _batch_graph_summary(device_graphs),
+                    format_cuda_memory(device),
+                ),
+                flush=True,
+            )
+
+        del logits, emb1, emb2, aux_loss_val, aca_loss_val, bce_loss, loss
+        del outputs, y_pred, y_data, device_graphs, batch_graphs, batch
+
+    if is_train:
+        _zero_grad(optimizer)
 
     bal_acc = balanced_accuracy_score(y_total, y_pred_total)
     avg_bce = total_bce_loss / len(data_loader)
     avg_aux = total_aux_loss / len(data_loader)
+    avg_aca = total_aca_loss / len(data_loader)
+    avg_loss = total_loss / len(data_loader)
     
-    return model, loss, total_loss, bal_acc, output_total, avg_bce, avg_aux
+    weighted_bce = (1.0 - fm_weight) * avg_bce
+    aux_ratio = (fm_weight * avg_aux / weighted_bce) if weighted_bce > 0 else 0.0
+    diagnostics = {
+        'fm_weight': fm_weight,
+        'configured_fm_weight': args.get('FM_LAMDA', 0.0),
+        'effective_fm_weight': fm_weight,
+        'aux_ratio': aux_ratio,
+        'aca_loss': avg_aca,
+        'aca_weight': aca_weight,
+        'configured_aca_weight': args.get('ACA_LAMDA', 0.0),
+        'effective_aca_weight': aca_weight,
+        'aca_available': False,
+        'emb1_norm': last_emb1_norm,
+        'emb2_norm': last_emb2_norm,
+        'transport_mode': transport_mode,
+        'bce_loss': avg_bce,
+        'transport_loss': avg_aux,
+        'total_loss': avg_loss,
+    }
+    diagnostics.update(merge_transport_diagnostics(transport_diagnostics))
+    return model, avg_loss, total_loss, bal_acc, output_total, avg_bce, avg_aux, diagnostics
 
 
 def get_actual_label(data_loader):
-    
     y_arr = []
-    for i, X_data, y_data in data_loader:
-        y_arr += y_data.tolist()
-    
+    for batch in data_loader:
+        y_data = batch[-1]
+        y_arr += y_data.detach().cpu().tolist()
     return y_arr
 
 
@@ -168,15 +365,14 @@ class WeightedBCELoss(torch.nn.Module):
     def __init__(self, weights=None):
         super().__init__()
         self.weights = weights
-        self.eps = 1e-9
-
-    def forward(self, output, target):
-        if self.weights is not None:
-            assert len(self.weights) == 2
-            loss = self.weights[1] * (target * torch.log(output + self.eps)) + \
-                self.weights[0] * ((1 - target) * torch.log(1 - output + self.eps))
+        if weights is not None:
+            self.register_buffer('class_weights', torch.as_tensor(weights, dtype=torch.float32))
         else:
-            loss = target * torch.log(output + self.eps) + (1 - target) * torch.log(1 - output + self.eps)
-            print(output, target)
-            print(loss)
-        return torch.neg(torch.mean(loss))
+            self.class_weights = None
+
+    def forward(self, logits, target):
+        if self.class_weights is None:
+            return torch.nn.functional.binary_cross_entropy_with_logits(logits, target)
+        weights = self.class_weights.to(logits.device)
+        sample_weights = torch.where(target > 0.5, weights[1], weights[0])
+        return torch.nn.functional.binary_cross_entropy_with_logits(logits, target, weight=sample_weights)

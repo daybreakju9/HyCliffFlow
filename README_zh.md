@@ -42,6 +42,10 @@ flowchart LR
 
 ### 三维编码器
 
+逐层公式、维度、参数量与实现细节见 [3Dencoder.md](docs/3Dencoder.md)。
+
+主模型与默认配置使用 `legacy`：两层沿键边传播的残差几何编码器，MMP 输出 256 维、SUB 输出 64 维。新版通过 `--geometry_encoder gcp_complete` 显式启用，作为对照保留，需使用对应训练权重。设计动机是让浅层局部几何与 SUB 的核心—取代基分解服务于微小结构差异；“完备几何看不见取代差异”尚未得到匹配消融支持。
+
 对于每条有向键 `i -> j`，三维编码器构造：
 
 ```text
@@ -119,9 +123,8 @@ target = stopgrad(z3d)
 
 | 模式 | 参数 | 说明 |
 | --- | --- | --- |
-| Euclidean FM | `--use_FM` | 从高斯噪声到 `z3d` 的线性插值；目标速度为 `x1 - x0` |
-| HRCFM | `--use_HRCFM` | Poincare ball 测地线插值；学习从当前位置指向目标的残差切向速度 |
-| ABP | `--use_abp` | HRCFM 残差目标的欧式消融；目标速度为 `x1 - xt` |
+| HRCFM | `--transport-mode residual` | Poincare ball 测地线插值；学习从当前位置指向目标的残差切向速度 |
+| ABP | `--transport-mode abp` | 当前新训练版本是匹配双曲分支噪声尺度的标准欧氏流匹配，目标速度为 `x1 - x0`；加载旧版检查点时保留旧目标 `x1 - xt` |
 
 训练总目标为：
 
@@ -129,11 +132,7 @@ target = stopgrad(z3d)
 L_total = L_weighted_BCE + FM_LAMDA * L_aux
 ```
 
-只有启用流匹配时才加入辅助项。如果同时指定多个流匹配参数，优先级为：
-
-```text
-ABP > HRCFM > Euclidean FM
-```
+`--transport-mode` 可选 `none`（默认）、`residual`、`rcfm`、`abp`。
 
 ## 项目结构
 
@@ -236,13 +235,13 @@ python main.py --model sub --random_seed 42
 
 ```bash
 # Euclidean FM
-python main.py --model mmp --use_FM --FM_lamda 0.1 --random_seed 42
+python main.py --model mmp --transport-mode abp --FM_lamda 0.1 --random_seed 42
 
 # HRCFM
-python main.py --model mmp --use_HRCFM --FM_lamda 0.1 --random_seed 42
+python main.py --model mmp --transport-mode residual --FM_lamda 0.1 --random_seed 42
 
 # ABP 消融
-python main.py --model mmp --use_abp --FM_lamda 0.1 --random_seed 42
+python main.py --model mmp --transport-mode abp --FM_lamda 0.1 --random_seed 42
 ```
 
 三种模式同样支持 `--model sub`。
@@ -268,9 +267,7 @@ python main.py --model mmp --split_mode axv --axv_p 5 --axv_repeats 10 --random_
 | `--weight_decay` | `0.001` | Adam 权重衰减 |
 | `--drop_out` | `0.2` | Dropout 概率 |
 | `--device` | 有 CUDA 时为 `cuda:0`，否则为 `cpu` | Torch 设备 |
-| `--use_FM` | 关闭 | 启用 Euclidean FM |
-| `--use_HRCFM` | 关闭 | 启用 HRCFM |
-| `--use_abp` | 关闭 | 启用 ABP |
+| `--transport-mode` | `none` | `none`、`residual`、`rcfm` 或 `abp` |
 | `--FM_lamda` | `0.1` | 辅助损失权重 |
 | `--split_mode` | `fivefold` | `fivefold` 或 `axv` |
 | `--axv_p` | `5` | AXV 留出化合物池比例分母 |

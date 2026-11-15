@@ -33,7 +33,7 @@ def bond_features(bond):
                      bond.IsInRing()], dtype=np.float)
 
 
-def create_graph(smiles, device, args, fragment_type='molecule', load_3d=True):
+def create_graph(smiles, args, fragment_type='molecule', load_3d=True):
 
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
@@ -49,30 +49,30 @@ def create_graph(smiles, device, args, fragment_type='molecule', load_3d=True):
 
     # Extract atom features (node features)
     atoms = mol.GetAtoms()
-    atom_tensor = np.zeros((len(atoms), 32))
+    atom_tensor = np.zeros((len(atoms), 32), dtype=np.float32)
     for atoms_ix, atom in enumerate(atoms):
         atom_tensor[atoms_ix, :] = atom_features(atom)
-    atom_tensor = torch.from_numpy(atom_tensor).double()
+    atom_tensor = torch.from_numpy(atom_tensor).float()
     pos_tensor = torch.from_numpy(coords).float() if coords is not None else None
 
-    # Extract bond features (edge features)
+    # Only connectivity is consumed by the current GCN/GCP encoders. Keeping
+    # unused bond features on every graph needlessly multiplies dataset memory.
     bonds = mol.GetBonds()
-    bond_tensor = []
+    bond_pairs = []
     for bond in bonds:
         begin_idx = bond.GetBeginAtom().GetIdx()
         end_idx = bond.GetEndAtom().GetIdx()
-        features = np.array(bond_features(bond))
-        bond_tensor.append([begin_idx, end_idx, features])
-        bond_tensor.append([end_idx, begin_idx, features])
+        bond_pairs.append((begin_idx, end_idx))
+        bond_pairs.append((end_idx, begin_idx))
 
-    bond_tensor.sort()
+    bond_pairs.sort()
 
-    bond_idx1 = [t[0] for t in bond_tensor]
-    bond_idx2 = [t[1] for t in bond_tensor]
-    bond_tensor = [t[2] for t in bond_tensor]
-    bond_tensor = torch.from_numpy(np.array(bond_tensor)).double()
+    bond_idx1 = [pair[0] for pair in bond_pairs]
+    bond_idx2 = [pair[1] for pair in bond_pairs]
 
-    G = dgl.DGLGraph().to(device)
+    # Individual graphs remain on CPU. Only a collated batch is transferred to
+    # the configured training device inside utils.util.predict.
+    G = dgl.DGLGraph()
 
     # Add N nodes
     G.add_nodes(len(atom_tensor))
@@ -80,10 +80,8 @@ def create_graph(smiles, device, args, fragment_type='molecule', load_3d=True):
     G.add_edges(bond_idx1, bond_idx2)
 
     # Add node features
-    G.ndata['x'] = atom_tensor.to(device)
+    G.ndata['x'] = atom_tensor
     if pos_tensor is not None:
-        G.ndata['pos'] = pos_tensor.to(device)
-    # Add edge features
-    G.edata['y'] = bond_tensor.to(device)
+        G.ndata['pos'] = pos_tensor
 
     return G

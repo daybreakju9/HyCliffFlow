@@ -42,6 +42,10 @@ The 2D branch uses a DGL-LifeSci GCN and weighted-sum/max graph readout. Each at
 
 ### 3D encoder
 
+Detailed implementation: [3Dencoder.md](docs/3Dencoder.md).
+
+The primary and default encoder is `legacy`: two bond-local residual message layers. Select `--geometry_encoder gcp_complete` explicitly for the scalar/vector local-frame comparator; it requires its own trained weights. The local-edit motivation is a hypothesis, not evidence that geometry-complete models cannot detect substitutions.
+
 For every directed bond `i -> j`, the geometric encoder builds:
 
 ```text
@@ -119,9 +123,8 @@ target = stopgrad(z3d)
 
 | Mode | Flag | Description |
 | --- | --- | --- |
-| Euclidean FM | `--use_FM` | Linear interpolation from Gaussian noise to `z3d`; target velocity `x1 - x0` |
-| HRCFM | `--use_HRCFM` | Poincare-ball geodesic interpolation; residual tangent velocity from the current point to the target |
-| ABP | `--use_abp` | Euclidean ablation of the HRCFM residual objective; target velocity `x1 - xt` |
+| HRCFM | `--transport-mode residual` | Poincare-ball geodesic interpolation; residual tangent velocity from the current point to the target |
+| ABP | `--transport-mode abp` | Euclidean flow matching; target velocity `x1 - x0`. Pre-versioned checkpoints retain the legacy target `x1 - xt`. |
 
 The total training objective is:
 
@@ -129,11 +132,7 @@ The total training objective is:
 L_total = L_weighted_BCE + FM_LAMDA * L_aux
 ```
 
-The auxiliary term is included only when a flow mode is enabled. If multiple flow flags are supplied, selection priority is:
-
-```text
-ABP > HRCFM > Euclidean FM
-```
+The available `--transport-mode` values are `none` (default), `residual`, `rcfm`, and `abp`.
 
 ## Repository structure
 
@@ -236,13 +235,13 @@ python main.py --model sub --random_seed 42
 
 ```bash
 # Euclidean FM
-python main.py --model mmp --use_FM --FM_lamda 0.1 --random_seed 42
+python main.py --model mmp --transport-mode abp --FM_lamda 0.1 --random_seed 42
 
 # HRCFM
-python main.py --model mmp --use_HRCFM --FM_lamda 0.1 --random_seed 42
+python main.py --model mmp --transport-mode residual --FM_lamda 0.1 --random_seed 42
 
 # ABP ablation
-python main.py --model mmp --use_abp --FM_lamda 0.1 --random_seed 42
+python main.py --model mmp --transport-mode abp --FM_lamda 0.1 --random_seed 42
 ```
 
 All three modes also support `--model sub`.
@@ -268,9 +267,7 @@ python main.py --model mmp --split_mode axv --axv_p 5 --axv_repeats 10 --random_
 | `--weight_decay` | `0.001` | Adam weight decay |
 | `--drop_out` | `0.2` | Dropout probability |
 | `--device` | `cuda:0` if available, otherwise `cpu` | Torch device |
-| `--use_FM` | Off | Enable Euclidean FM |
-| `--use_HRCFM` | Off | Enable HRCFM |
-| `--use_abp` | Off | Enable ABP |
+| `--transport-mode` | `none` | `none`, `residual`, `rcfm`, or `abp` |
 | `--FM_lamda` | `0.1` | Auxiliary-loss weight |
 | `--split_mode` | `fivefold` | `fivefold` or `axv` |
 | `--axv_p` | `5` | AXV held-out compound-pool denominator |

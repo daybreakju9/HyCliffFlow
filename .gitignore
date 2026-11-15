@@ -1,12 +1,45 @@
 # Runtime-generated data
 logs/
-data/3d_cache/
+/data/3d_cache/*
+!/data/3d_cache/rdkit_etkdg_v1.zip
 
 # Training outputs and model checkpoints
 result/
 *.pt
 *.pth
 *.ckpt
+
+# Baseline checkpoint archives and log files
+/baseline/README_baseline.md
+/baseline/**/*.tar
+/baseline/**/*.log
+/baseline/**/*.out
+/baseline/**/*.err
+
+# Baseline generated experiment artifacts (keep source configs and inputs)
+/baseline/**/results/
+/baseline/**/results_retrained/
+/baseline/**/reference_results/
+/baseline/**/trained_results/
+/baseline/**/output/
+/baseline/**/outputs/
+
+# Baseline generated fingerprints, feature arrays and caches
+/baseline/**/cache/
+/baseline/**/fingerprint_cache/
+/baseline/**/feature_cache/
+/baseline/**/3d_cache/
+/baseline/**/*.npy
+/baseline/**/*.npz
+/baseline/**/*.pkl
+/baseline/**/*.pickle
+/baseline/**/*.h5
+/baseline/**/*.hdf5
+/baseline/**/*.parquet
+/baseline/**/*.feather
+/baseline/**/*fingerprint*.csv
+/baseline/**/*fingerprint*.json
+/baseline/**/*features*.csv
 
 # Local environment variables and secrets
 .env
@@ -37,3 +70,14 @@ env/
 .DS_Store
 Thumbs.db
 Desktop.ini
+
+# Local working files and test directories
+/docs/
+/case/
+/outputs/
+/run/
+tmp/
+.codex_tmp/
+.superpowers/
+log/
+tests/

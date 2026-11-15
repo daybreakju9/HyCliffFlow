@@ -4,6 +4,13 @@ import torch
 import torch.nn as nn
 
 from utils.geometry import normalize_vector, pairwise_distance, relative_vector
+from utils.gcp_geometry import (
+    batch_center_coordinates,
+    build_3d_edges,
+    edge_geometry,
+    validate_coordinates,
+)
+from utils.gcp_layers import GCPConv, VectorNorm
 
 
 def get_edge_geometry(graph, coords):
@@ -35,7 +42,7 @@ def gated_graph_readout(graph, node_repr, gate_network):
     return pooled_sum, pooled_max
 
 
-class GCPEncoder(nn.Module):
+class LegacyGCPEncoder(nn.Module):
     def __init__(self, node_dim=32, hidden_dim=256, num_layers=2, dropout=0.2):
         super().__init__()
         self.hidden_dim = hidden_dim
@@ -85,3 +92,102 @@ class GCPEncoder(nn.Module):
 
         pooled_sum, pooled_max = gated_graph_readout(graph, h, self.readout_gate)
         return self.readout_proj(torch.cat([pooled_sum, pooled_max], dim=-1))
+
+
+class GCPEncoder(nn.Module):
+    """SE(3)-invariant graph encoder with geometry-complete local frames."""
+
+    def __init__(
+        self,
+        node_dim=32,
+        hidden_dim=256,
+        vector_dim=None,
+        num_layers=3,
+        dropout=0.2,
+        knn_k=8,
+        frame_eps=1e-8,
+        radial_dim=16,
+    ):
+        super().__init__()
+        if knn_k < 0:
+            raise ValueError("gcp_knn_k must be non-negative")
+        if num_layers < 2:
+            raise ValueError("gcp_num_layers must be at least 2")
+        if frame_eps <= 0:
+            raise ValueError("gcp_frame_eps must be positive")
+
+        self.hidden_dim = hidden_dim
+        self.vector_dim = vector_dim or max(8, hidden_dim // 16)
+        self.knn_k = knn_k
+        self.frame_eps = frame_eps
+        self.node_proj = nn.Linear(node_dim, hidden_dim)
+        self.radial = nn.Sequential(
+            nn.Linear(1, radial_dim),
+            nn.SiLU(),
+            nn.Linear(radial_dim, radial_dim),
+        )
+        self.layers = nn.ModuleList([
+            GCPConv(hidden_dim, self.vector_dim, radial_dim, dropout)
+            for _ in range(num_layers)
+        ])
+        readout_dim = hidden_dim + self.vector_dim
+        self.vector_norm = VectorNorm(frame_eps)
+        self.readout_gate = nn.Linear(readout_dim, 1)
+        self.readout_proj = nn.Sequential(
+            nn.Linear(readout_dim * 2, hidden_dim),
+            nn.LayerNorm(hidden_dim),
+            nn.ReLU(inplace=True),
+            nn.Dropout(dropout),
+        )
+
+    def forward(self, graph, node_feats, coords):
+        validate_coordinates(graph, coords)
+        coords = coords.float()
+        scalars = self.node_proj(node_feats.float())
+        vectors = scalars.new_zeros(
+            (scalars.shape[0], self.vector_dim, 3)
+        )
+
+        centered = batch_center_coordinates(graph, coords)
+        src, dst = build_3d_edges(graph, centered, self.knn_k)
+        _, directions, distances, frames, frame_mask = edge_geometry(
+            centered, src, dst, self.frame_eps
+        )
+        radial = self.radial(distances)
+
+        for layer in self.layers:
+            scalars, vectors = layer(
+                scalars,
+                vectors,
+                src,
+                dst,
+                radial,
+                directions,
+                frames,
+                frame_mask,
+            )
+
+        node_repr = torch.cat(
+            [scalars, self.vector_norm(vectors)], dim=-1
+        )
+        pooled_sum, pooled_max = gated_graph_readout(
+            graph, node_repr, self.readout_gate
+        )
+        return self.readout_proj(
+            torch.cat([pooled_sum, pooled_max], dim=-1)
+        )
+
+
+def build_geometry_encoder(kind='legacy', **kwargs):
+    if kind == 'gcp_complete':
+        return GCPEncoder(**kwargs)
+    if kind == 'legacy':
+        legacy_kwargs = {
+            key: value
+            for key, value in kwargs.items()
+            if key in {'node_dim', 'hidden_dim', 'dropout'}
+        }
+        return LegacyGCPEncoder(**legacy_kwargs)
+    raise ValueError(
+        "geometry_encoder must be 'gcp_complete' or 'legacy'"
+    )
