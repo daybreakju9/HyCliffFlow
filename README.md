@@ -1,6 +1,6 @@
-# HyCliffFlow: Pairwise 2D–3D Molecular Representation Learning via Riemannian Conditional Flow Matching for Activity Cliff Prediction
+# HyCliffFlow: Hyperbolic Flow-Guided Molecular Representation Learning for Activity Cliff Prediction
 
-Code for pairwise 2D–3D molecular representation learning for activity-cliff prediction, with MMP and SUB variants.
+HyCliffFlow combines 2D molecular topology and 3D geometry for activity cliff prediction, with Riemannian flow matching in hyperbolic space as optional auxiliary supervision. The repository supports matched molecular pair (MMP) and core–substituent (SUB) variants.
 
 [中文文档](README_zh.md)
 

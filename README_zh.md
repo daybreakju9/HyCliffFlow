@@ -1,6 +1,6 @@
-# HyCliffFlow: Pairwise 2D–3D Molecular Representation Learning via Riemannian Conditional Flow Matching for Activity Cliff Prediction
+# HyCliffFlow: Hyperbolic Flow-Guided Molecular Representation Learning for Activity Cliff Prediction
 
-用于活性悬崖预测的二维—三维分子对表征学习代码，支持 MMP 和 SUB。
+HyCliffFlow 结合分子的二维拓扑和三维几何信息预测活性悬崖，可使用双曲空间中的黎曼流匹配作为辅助监督。代码支持匹配分子对（MMP）和公共核心与取代基（SUB）两种建模方式。
 
 [English](README.md)
 
